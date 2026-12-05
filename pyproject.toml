@@ -4,13 +4,21 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "music-bridge"
-version = "0.1.0"
+version = "0.2.0"
 description = "QQ playlists to GD Music and fnOS, with verified transfers"
 requires-python = ">=3.11"
-dependencies = ["httpx>=0.27,<1", "mutagen>=1.47,<2", "opencc-python-reimplemented==0.1.7"]
+dependencies = ["httpx>=0.27,<1", "mutagen>=1.47,<2", "opencc-python-reimplemented==0.1.7",
+            "fastapi>=0.115,<1", "uvicorn[standard]>=0.30,<1"]
+
+[project.optional-dependencies]
+web = ["fastapi>=0.115,<1", "uvicorn[standard]>=0.30,<1"]
 
 [project.scripts]
 music-bridge = "music_bridge.cli:main"
+music-bridge-web = "music_bridge.web:run"
 
 [tool.setuptools.packages.find]
 include = ["music_bridge*"]
+
+[tool.setuptools.package-data]
+music_bridge = ["static/*", "static/**/*"]

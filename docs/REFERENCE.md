@@ -1,10 +1,53 @@
-# music-bridge 0.1.0
+# music-bridge 0.2.0
 
 把 QQ 歌单/榜单转换成可审阅的曲目清单，通过 GD 音乐台搜索匹配，在当前机器临时下载，再上传到飞牛 NAS。支持 Windows、Linux，Python 3.11+。不需要模型 API；配套 Skill 仅负责自然语言编排。
 
+0.2.0 新增 Web 页面：搜索歌曲、查看网易云歌单、下载单曲或整单到本地曲库。
+
+## Web 页面
+
+容器部署见 README。服务基于 FastAPI，可用 `MUSIC_BRIDGE_BASE_PATH` 挂在 `/music/` 等子路径下（前端资源用相对路径，不要在 nginx 侧 rewrite 去掉前缀）。
+
+### HTTP 接口
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/health` | 版本号与曲库是否已配置 |
+| `GET /api/search?keyword=&source=&count=` | 单曲搜索。`source` 支持 `netease`、`joox`、`bilibili` |
+| `GET /api/playlist?playlist=` | 网易云歌单详情。参数为歌单 ID 或含 ID 的分享链接 |
+| `GET /api/userlist?user_id=` | 网易云用户的全部歌单列表 |
+| `POST /api/download/track` | 下载单曲。请求体 `{"track": {...}}` |
+| `POST /api/download/playlist` | 下载整张歌单。请求体 `{"playlist": "3778678"}` |
+| `GET /api/tasks` | 任务列表与状态计数 |
+| `GET /api/tasks/{id}` | 单个任务的逐曲明细 |
+
+出错统一返回 HTTP 400 与 `{"error": "..."}`。
+
+### 页面行为与既有协议的关系
+
+- 页面下载的单曲是**用户在结果中明确选定的那一条**，后端把它固化为候选，任务直接从 `matched` 开始，不重新搜索、不进入待确认。命令行 `migrate` 的严格匹配行为不变。
+- 歌单下载的曲目 ID 就是网易云曲目标识，与 GD 的 `netease` 源同源，因此逐首固化候选，整单不会重复搜索消耗配额。
+- 下载仍走既有 `Engine`：ffprobe 探测、写标签、SHA-256、暂存、移入曲库、索引快照、M3U8、清理本地临时文件，规则与 CLI 完全一致。
+- 曲库写锁、GD 限速（7 秒 1 次、5 分钟 45 次）由既有 `State` 与 `Engine` 保证；Web 的多任务请求会因此串行排队，这是预期行为。
+
+### GD 音乐台接口实测
+
+接口无官方文档，以下为 2026-12-05 对 `https://music-api.gdstudio.xyz/api.php` 的实测结果：
+
+| types | 用途 | 说明 |
+|---|---|---|
+| `search` | 单曲搜索 | 支持 `count`、`pages` |
+| `search_album` / `search_playlist` | 专辑、歌单搜索 | |
+| `url` | 取音频直链 | `br` 支持 999/740/320/192/128，netease 实测可取 FLAC |
+| `lyric` / `pic` | 歌词、封面 | |
+| `playlist` | 歌单详情 | **实际为网易云原生结构**，`source` 参数被忽略，曲目 `id` 可直接用于 `url` |
+| `userlist` | 用户歌单列表 | 传网易云用户 ID |
+
+`source` 仅接受 `netease`、`joox`、`bilibili`；`tencent`、`kuwo`、`migu` 会返回 400。上游 503 较频繁，必须保持限速。
+
 ## 当前交付与验证范围
 
-- 已实现：QQ 歌单/榜单分页与导出、GD 搜索/音质降级/封面歌词、严格匹配、任务恢复、NAS 上传回读校验、共享曲库/M3U8、扫描查重、隔离恢复。
+- 已实现：QQ 歌单/榜单分页与导出、GD 搜索/音质降级/封面歌词、严格匹配、任务恢复、NAS 上传回读校验、共享曲库/M3U8、扫描查重、隔离恢复；Web 搜索、歌单浏览、单曲与整单下载、任务进度页。
 - 自动化测试使用模拟 HTTP 和内存 NAS；另已在本次 Windows/NAS 环境验证真实 FLAC 检测、上传与 SHA-256 回读。其他设备仍需独立验收。
 - 已核对固定 `fnos-cli 0.5.1` 的真实命令帮助；GD netease 搜索已有真实只读响应。
 - 本次已验证 QQ 账号歌单读取、NAS 文件列表、目录排他创建、21 MiB 上传/移动/回读；未验证私密歌单、真实传输中断续传、Linux 真机与多机器并发争锁。未知 NAS 响应会停止操作，不按空目录或成功处理。
@@ -209,6 +252,43 @@ python -m unittest discover -s tests -v
 ```
 
 测试不访问真实 QQ/NAS，不需要 Key。真实 GD 搜索不是测试套件一部分，以免 CI 消耗服务配额。
+
+Web 层测试在 `tests/test_web.py`，用 `TestClient` 覆盖搜索、歌单解析、下载入队、任务查询与文件落盘。
+
+### 前端开发
+
+前端在 `web/`，Vue 3 + Vite。宿主机没装 Node 时可以用容器跑：
+
+```bash
+docker run --rm -v "$PWD/web:/build" -w /build docker.m.daocloud.io/library/node:22-alpine \
+  sh -c "npm install && npm run build"
+```
+
+产物输出到 `web/dist`，镜像构建阶段复制进 `music_bridge/static`。本地起后端联调：
+
+```bash
+cd web && npm run dev     # 代理 /api 到 127.0.0.1:8080
+```
+
+### 容器入口
+
+| 入口 | 用途 |
+|---|---|
+| `music-bridge-web` | Web 服务，默认监听 `0.0.0.0:8080` |
+| `music-bridge` | 原有 CLI，用于批处理迁移 |
+
+Web 服务的环境变量：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `MUSIC_BRIDGE_HOME` | `/state` | 配置与任务目录 |
+| `MUSIC_BRIDGE_LIBRARY_ROOT` | 无 | 曲库实际目录；设置后自动写入配置 |
+| `MUSIC_BRIDGE_NAS_ROOT` | `/vol1/1000/music` | 曲库逻辑标识，与既有部署保持一致 |
+| `MUSIC_BRIDGE_BASE_PATH` | 空 | 子路径前缀，如 `/music` |
+| `MUSIC_BRIDGE_MATCH_POLICY` | `strict` | 匹配策略 |
+| `MUSIC_BRIDGE_EXTRAS` | `1` | 置 `0` 不额外请求封面和歌词 |
+
+`MUSIC_BRIDGE_LIBRARY_ROOT` 只在尚未配置曲库时生效，不覆盖已有 `config.json`，避免误改既有部署。
 
 ## 来源与使用声明
 

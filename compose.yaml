@@ -1,10 +1,43 @@
 services:
+  # Web 服务：页面搜索、查看歌单、下载到挂载的曲库目录。
+  music-bridge-web:
+    build: .
+    image: music-bridge:local
+    container_name: music-bridge-web
+    init: true
+    restart: unless-stopped
+    # 使用 NAS 用户的 UID/GID，避免生成 root 所有的曲库文件。
+    user: "${PUID:-1000}:${PGID:-1000}"
+    ports:
+      - "${WEB_PORT:-8080}:8080"
+    environment:
+      MUSIC_BRIDGE_HOME: /state
+      # 曲库实际目录（容器内挂载点）；对应飞牛上的 /vol1/1000/music。
+      MUSIC_BRIDGE_LIBRARY_ROOT: /library
+      # 曲库逻辑标识，仅用于索引路径前缀，保持与既有部署一致。
+      MUSIC_BRIDGE_NAS_ROOT: "${MUSIC_DIR:-/vol1/1000/music}"
+      # 服务挂在门户的 /music/ 子路径下时设置。
+      MUSIC_BRIDGE_BASE_PATH: "${BASE_PATH:-}"
+      QQMUSIC_API_KEY: "${QQMUSIC_API_KEY:-}"
+    volumes:
+      - ${MUSIC_DIR:?请设置 MUSIC_DIR}:/library
+      - ${STATE_DIR:?请设置 STATE_DIR}:/state
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health')"]
+      interval: 30s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+
+  # 批处理模式：一次性迁移歌单，完成后退出。
   music-bridge:
     build: .
     image: music-bridge:local
     init: true
+    profiles: ["batch"]
     # 使用 NAS 用户的 UID/GID，避免生成 root 所有的曲库文件。
     user: "${PUID:-1000}:${PGID:-1000}"
+    entrypoint: ["music-bridge", "--progress"]
     environment:
       MUSIC_BRIDGE_HOME: /state
       QQMUSIC_API_KEY: ${QQMUSIC_API_KEY:-}

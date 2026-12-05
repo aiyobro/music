@@ -1,6 +1,44 @@
 # music-bridge
 
-QQ 歌单 → GD音乐台 → 飞牛曲库。**普通 Python 程序，不调用模型、不需要 AI 在线。**
+QQ 歌单 / GD音乐台 → 飞牛曲库。**普通 Python 程序，不调用模型、不需要 AI 在线。**
+
+提供 Web 页面：搜索歌曲、查看网易云歌单、下载单曲或整张歌单到本机曲库。
+
+## 快速开始：Web 页面（Docker）
+
+在 NAS 上部署，下载直接写入挂载的曲库目录，**不经过电脑、不需要飞牛 Token 或 fnos-cli**。
+
+```bash
+cp examples/docker.env.example .env
+# 编辑 .env：MUSIC_DIR、STATE_DIR、PUID、PGID
+docker compose up -d --build
+```
+
+打开 `http://<NAS地址>:8080`，页面三个页签：
+
+| 页签 | 能力 | 依赖 |
+|---|---|---|
+| 搜索歌曲 | 按歌名/歌手搜索，结果可直接下载 | GD 音乐台接口 |
+| 歌单 | 读网易云歌单 ID 或分享链接，勾选后下载；也可填网易云用户 ID 列出其全部歌单 | GD 音乐台接口 |
+| 任务 | 查看下载进度、逐曲状态、失败原因和落盘路径 | 无 |
+
+页面只使用 GD 音乐台的公开接口，**不需要 `QQMUSIC_API_KEY`**（QQ Key 只在用 CLI 直接抓 QQ 歌单时才需要）。
+
+配置项：
+
+| 环境变量 | 默认值 | 说明 |
+|---|---|---|
+| `MUSIC_DIR` | 必填 | 曲库目录，容器内挂载为 `/library` |
+| `STATE_DIR` | 必填 | 配置与任务状态目录，必须可写 |
+| `WEB_PORT` | `8080` | 宿主机端口 |
+| `BASE_PATH` | 空 | 挂在门户 `/music/` 子路径下时填 `/music` |
+| `PUID` / `PGID` | `1000` | 运行用户，避免生成 root 所有的曲库文件 |
+
+`MUSIC_BRIDGE_LIBRARY_ROOT` 与 `MUSIC_BRIDGE_NAS_ROOT` 已由 compose 固定，容器首次启动自动写入配置，无需先跑一次 `configure`。
+
+### 接入门户（可选）
+
+服务支持子路径挂载，设置 `BASE_PATH=/music` 后访问 `/music/` 即可。nginx 侧按门户 `ops/INTEGRATION.md` 的做法加 `location /music/`，用 `auth_request` 校验后转发；**不要用 rewrite 去掉前缀**，本项目的前端资源用的是相对路径。
 
 ## 电脑手动跑（已有配置）
 
@@ -26,7 +64,7 @@ py -3 -m venv .venv
 
 默认读取仓库 `.music-bridge` 中的配置和任务，不复制凭据。也可以用 `-HomeDirectory` 指定状态目录、`-Python` 指定已安装依赖的解释器。当前 NAS API 模式仍是电脑中转。
 
-## 推荐：在 NAS 上用 Docker 独立跑
+## 批处理模式：在 NAS 上用 Docker 独立跑
 
 直接写 NAS 挂载目录，**不经过电脑、不需要飞牛 Token 或 fnos-cli**。程序仍会校验 SHA-256、维护共享曲库和 M3U8，成功后清理暂存。仅提供本地构建镜像，尚未发布公共镜像，也未在 NAS 实际部署。
 
@@ -38,13 +76,9 @@ cp examples/docker.env.example .env
 # 把歌单 JSON 放入 IMPORT_DIR，对应容器内 /imports
 
 docker compose build
-docker compose run --rm music-bridge configure \
-  --storage local --library-root /library \
-  --nas-root /vol1/1000/music --nas-profile music \
-  --audio-only --match-policy first-exact
 
 # 后台启动，关闭终端、电脑或聊天都不影响 NAS 下载
-docker compose run -d --name music-bridge-job music-bridge migrate /imports/my-playlist.json
+docker compose --profile batch run -d --name music-bridge-job music-bridge migrate /imports/my-playlist.json
 ```
 
 `--nas-root` 是共享曲库的逻辑标识：迁移现有曲库时保持原值；`/library` 是实际挂载目录。状态和临时文件都在 `/state`，必须持久化，不要把状态目录放到只读的导入挂载里。切换机器先等旧任务退出；导入原清单创建新任务，复用曲库索引，不复制 Windows 登录态或旧机器任务数据库。
@@ -54,11 +88,11 @@ docker compose run -d --name music-bridge-job music-bridge migrate /imports/my-p
 ```bash
 docker logs -f music-bridge-job
 # 单次看结果和任务 ID，不需要循环轮询
-docker compose run --rm music-bridge jobs status
+docker compose --profile batch run --rm music-bridge jobs status
 # 正常停止，等待本首处理退出；不要使用 kill -9
 docker stop --time 120 music-bridge-job
 # 将 <任务ID> 换成上面输出的 ID，用新容器继续
-docker compose run -d --name music-bridge-resume music-bridge jobs resume <任务ID> --skip-failed
+docker compose --profile batch run -d --name music-bridge-resume music-bridge jobs resume <任务ID> --skip-failed
 ```
 
 中止可能留下写锁，**不会自动抢锁**。先确认旧进程已经退出，再按[详细说明](docs/REFERENCE.md)核对 owner.json 后处理。容器名称重复时用新名称，保留旧容器以便查日志。退出码：0=本轮无搜索/传输错误（仍可能未找到或待确认），1=配置/执行错误，2=存在逐曲失败；以报告计数为准，不无限自动重跑。
@@ -74,4 +108,4 @@ docker compose run -d --name music-bridge-resume music-bridge jobs resume <任�
 
 完整 API、首次电脑授权、查重/隔离/恢复及限制见[详细说明](docs/REFERENCE.md)。验证范围见 [VALIDATION.md](VALIDATION.md)。
 
-GD音乐台(music.gdstudio.xyz)，GD Studio，CC BY-NC 4.0，仅个人非商业学习。原声明：“本站资源来自网络，仅限本人学习参考，严禁下载、传播或商用，如侵权请与我联系删除。继续使用将视为同意本声明。”仅保存你有权保存且来源允许保存的资源，许可与接口访问不代表歌曲版权授权。完整来源和联系方式保留在详细说明中。
+GD音乐台(music.gdstudio.xyz)，GD Studio，CC BY-NC 4.0，仅个人非商业学习。原声明："本站资源来自网络，仅限本人学习参考，严禁下载、传播或商用，如侵权请与我联系删除。继续使用将视为同意本声明。"仅保存你有权保存且来源允许保存的资源，许可与接口访问不代表歌曲版权授权。完整来源和联系方式保留在详细说明中。
