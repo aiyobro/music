@@ -12,7 +12,7 @@ QQ 歌单 / GD音乐台 → 飞牛曲库。**普通 Python 程序，不调用模
 部署步骤和公网链路见 [`deploy/README.md`](deploy/README.md)。要在 NAS 上部署：
 
 ```bash
-./deploy/sync-nas.sh     # 同步代码到 /vol1/1000/repos/music-web
+./deploy/sync-nas.sh     # 同步代码到 /vol1/1000/repos/music
 ./deploy/install-nas.sh  # 生成 .env、构建镜像、启动容器
 ```
 

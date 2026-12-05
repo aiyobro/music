@@ -12,7 +12,7 @@
 set -euo pipefail
 
 NAS_HOST="${NAS_HOST:-fnOS}"
-NAS_DIR="${NAS_DIR:-/vol1/1000/repos/music-web}"
+NAS_DIR="${NAS_DIR:-/vol1/1000/repos/music}"
 REPO_DIR="${REPO_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
 
 log() { echo "[$(date '+%F %T')] $*"; }

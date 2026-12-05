@@ -26,12 +26,13 @@
 
 ### 飞牛 NAS 真机部署（2026-12-05）
 
-- 部署位置 `/vol1/1000/repos/music-web`，镜像 `music-bridge:local`（NAS 上 `docker compose build` 构建成功），容器 `music-bridge-web` 以 `PUID=1000`/`PGID=1001`（`fuguifeng:Users`）运行，`restart: unless-stopped`，健康检查通过。
+- 部署位置 `/vol1/1000/repos/music`，镜像 `music-bridge:local`（NAS 上 `docker compose build` 构建成功），容器 `music-bridge-web` 以 `PUID=1000`/`PGID=1001`（`fuguifeng:Users`）运行，`restart: unless-stopped`，健康检查通过。
 - 卷挂载：曲库 `/vol1/1000/music` → `/library`，状态目录 `/vol1/1000/music-bridge-state` → `/state`。
 - **复用既有曲库索引**：容器读取 `/vol1/1000/music/.music-bridge/index-history` 的既有快照，下载已存在的《我不难过》返回 `existing` 未重复下载；新曲目《屋顶》《布拉格广场》返回 `saved` 并真实落盘，FLAC/歌词/封面属主为 `fuguifeng:Users`，无 root 属主文件。索引快照序号递增到 310。
 - 公网接入：`BASE_PATH=/music`，经 frp 映射到 VPS `34311`，nginx `location /music/` 走门户 `auth_request` 校验后反代（不剥前缀，前端相对路径资源正常加载）。带门户会话 cookie 实测：`/music/`、`/music/api/health`、`/music/assets/*` 均 200，未登录返回 302 跳 `/portal/login?redirect=/music/`。
 - **公网端到端下载实测通过**：从公网发起《布拉格广场》下载 → `saved` → FLAC（34.9MB）落在 NAS 曲库 `曲库/蔡依林、周杰伦/布拉格广场/`。
 - 容器重启后自动恢复为 healthy，任务记录仍在（状态持久化在挂载的状态目录）。
+- 目录归位：11 月的旧副本 `/vol1/1000/repos/music` 的 `.git/HEAD` 缺失（Codex 工具残留），本次部署先落在 `music-web`，后连同旧副本一并清理并把部署目录改回 `repos/music`，与仓库名一致。旧副本里的两个 QQ 歌单迁移任务状态均为 `saved`/`existing`，歌曲早已落盘在曲库，曲库索引在 `/vol1/1000/music/.music-bridge/` 不受影响。
 
 ### 已知问题与修复
 
@@ -42,7 +43,6 @@
 - 浏览器端未做人工交互验证（当前环境无可用浏览器），页面交互仅通过接口层测试覆盖；公网实测中浏览器已能打开页面并轮询任务列表，但未逐个点测下载按钮。
 - GD 上游 503 时的页面错误提示与重试策略未做长时间压力验证；公网实测时观察到一次搜索瞬时失败（连续 3 次复测均正常），属上游抖动，代码已带 3 次重试。
 - 未验证多任务并发时的写锁排队表现。
-- NAS 上 `/vol1/1000/repos/music` 的旧副本 `.git/HEAD` 丢失（Codex 工具残留），未修复；本次部署改用新目录 `music-web`，不影响运行。
 
 ## 2026-11-03：0.1.0
 

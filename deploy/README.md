@@ -12,7 +12,7 @@
 
 ## 现场部署位置
 
-- 代码：`/vol1/1000/repos/music-web`
+- 代码：`/vol1/1000/repos/music`
 - 曲库：`/vol1/1000/music`（容器内 `/library`）
 - 状态：`/vol1/1000/music-bridge-state`（容器内 `/state`）
 - 容器：`music-bridge-web`，`restart: unless-stopped`
@@ -43,9 +43,9 @@
 # 从本机（需能 SSH 到 NAS）
 tar -C . --exclude=.git --exclude=.claude --exclude=node_modules \
     --exclude=dist --exclude=__pycache__ -cf - . \
-  | ssh fnOS 'mkdir -p /vol1/1000/repos/music-web && tar -C /vol1/1000/repos/music-web -xf -'
+  | ssh fnOS 'mkdir -p /vol1/1000/repos/music && tar -C /vol1/1000/repos/music -xf -'
 
-ssh fnOS 'cd /vol1/1000/repos/music-web && ./deploy/install-nas.sh'
+ssh fnOS 'cd /vol1/1000/repos/music && ./deploy/install-nas.sh'
 ```
 
 或直接在 NAS 上跑 `deploy/install-nas.sh`（脚本会自己同步仓库内容到部署目录）。
@@ -53,7 +53,7 @@ ssh fnOS 'cd /vol1/1000/repos/music-web && ./deploy/install-nas.sh'
 ## 排查
 
 ```bash
-ssh fnOS 'cd /vol1/1000/repos/music-web && docker compose logs -f music-bridge-web'
+ssh fnOS 'cd /vol1/1000/repos/music && docker compose logs -f music-bridge-web'
 ssh fnOS 'docker logs music-bridge-web --tail 50'
 ssh fnOS 'docker ps --filter name=music-bridge-web'          # 健康状态
 ssh vps  'ss -tln | grep 34311'                              # frp 映射口

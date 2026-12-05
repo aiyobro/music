@@ -16,7 +16,7 @@
 
 set -euo pipefail
 
-NAS_DIR="${NAS_DIR:-/vol1/1000/repos/music-web}"
+NAS_DIR="${NAS_DIR:-/vol1/1000/repos/music}"
 ENV_TEMPLATE="${NAS_DIR}/deploy/env.nas"
 
 log() { echo "[$(date '+%F %T')] $*"; }
