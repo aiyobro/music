@@ -8,6 +8,16 @@ QQ 歌单 / GD音乐台 → 飞牛曲库。**普通 Python 程序，不调用模
 
 在 NAS 上部署，下载直接写入挂载的曲库目录，**不经过电脑、不需要飞牛 Token 或 fnos-cli**。
 
+现场配置（曲库路径、端口、子路径、UID/GID）以 [`deploy/env.nas`](deploy/env.nas) 为准，
+部署步骤和公网链路见 [`deploy/README.md`](deploy/README.md)。要在 NAS 上部署：
+
+```bash
+./deploy/sync-nas.sh     # 同步代码到 /vol1/1000/repos/music-web
+./deploy/install-nas.sh  # 生成 .env、构建镜像、启动容器
+```
+
+手动部署则是：
+
 ```bash
 cp examples/docker.env.example .env
 # 编辑 .env：MUSIC_DIR、STATE_DIR、PUID、PGID
@@ -39,6 +49,9 @@ docker compose up -d --build
 ### 接入门户（可选）
 
 服务支持子路径挂载，设置 `BASE_PATH=/music` 后访问 `/music/` 即可。nginx 侧按门户 `ops/INTEGRATION.md` 的做法加 `location /music/`，用 `auth_request` 校验后转发；**不要用 rewrite 去掉前缀**，本项目的前端资源用的是相对路径。
+
+现场已接好：公网入口 <https://www.aiyobro.cn/music/>，nginx 与 frp 的配置片段分别在
+[`deploy/nginx-music.vps`](deploy/nginx-music.vps) 和 [`deploy/frpc-music.nas`](deploy/frpc-music.nas)。
 
 ## 电脑手动跑（已有配置）
 
