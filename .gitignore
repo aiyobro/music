@@ -12,3 +12,6 @@ dist/
 # 模板本身（deploy/env.nas）入库，现场副本不入库。
 deploy/.env
 deploy/*.local
+
+# Claude Code 工作树目录，不入库。
+.claude/
