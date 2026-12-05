@@ -24,12 +24,25 @@
 - 可复现构建：`docker build --no-cache` 从干净状态重建，产物镜像 232MB；包内 `music_bridge/static/` 含 `index.html` 与 `assets/`，`music_bridge.__version__` 为 0.2.0。用该镜像重新起容器，复测搜索、歌单、用户歌单列表、真实单曲下载（FLAC 落宿主挂载目录）与子路径挂载均通过。
 - 子路径挂载：`MUSIC_BRIDGE_BASE_PATH=/music` 下 `/music/` 首页、`/music/api/health`、`/music/assets/*` 均 200，前端资源用相对路径，nginx 侧不需 rewrite。
 
+### 飞牛 NAS 真机部署（2026-12-05）
+
+- 部署位置 `/vol1/1000/repos/music-web`，镜像 `music-bridge:local`（NAS 上 `docker compose build` 构建成功），容器 `music-bridge-web` 以 `PUID=1000`/`PGID=1001`（`fuguifeng:Users`）运行，`restart: unless-stopped`，健康检查通过。
+- 卷挂载：曲库 `/vol1/1000/music` → `/library`，状态目录 `/vol1/1000/music-bridge-state` → `/state`。
+- **复用既有曲库索引**：容器读取 `/vol1/1000/music/.music-bridge/index-history` 的既有快照，下载已存在的《我不难过》返回 `existing` 未重复下载；新曲目《屋顶》《布拉格广场》返回 `saved` 并真实落盘，FLAC/歌词/封面属主为 `fuguifeng:Users`，无 root 属主文件。索引快照序号递增到 310。
+- 公网接入：`BASE_PATH=/music`，经 frp 映射到 VPS `34311`，nginx `location /music/` 走门户 `auth_request` 校验后反代（不剥前缀，前端相对路径资源正常加载）。带门户会话 cookie 实测：`/music/`、`/music/api/health`、`/music/assets/*` 均 200，未登录返回 302 跳 `/portal/login?redirect=/music/`。
+- **公网端到端下载实测通过**：从公网发起《布拉格广场》下载 → `saved` → FLAC（34.9MB）落在 NAS 曲库 `曲库/蔡依林、周杰伦/布拉格广场/`。
+- 容器重启后自动恢复为 healthy，任务记录仍在（状态持久化在挂载的状态目录）。
+
+### 已知问题与修复
+
+- compose 的 `IMPORT_DIR` 原为必填变量，但 compose 会校验全部服务（含 `batch` profile），导致**只部署 Web 服务时因未配置 IMPORT_DIR 而无法启动**。已改为有默认值 `${IMPORT_DIR:-/vol1/1000/music-bridge-imports}`。
+
 ### 尚未验证
 
-- 未在飞牛 NAS 真机部署，未验证 NAS 上的 UID/GID 权限与端口占用。
-- 浏览器端未做人工交互验证（当前环境无可用浏览器），页面交互仅通过接口层测试覆盖。
-- GD 上游 503 时的页面错误提示与重试策略未做长时间压力验证。
+- 浏览器端未做人工交互验证（当前环境无可用浏览器），页面交互仅通过接口层测试覆盖；公网实测中浏览器已能打开页面并轮询任务列表，但未逐个点测下载按钮。
+- GD 上游 503 时的页面错误提示与重试策略未做长时间压力验证；公网实测时观察到一次搜索瞬时失败（连续 3 次复测均正常），属上游抖动，代码已带 3 次重试。
 - 未验证多任务并发时的写锁排队表现。
+- NAS 上 `/vol1/1000/repos/music` 的旧副本 `.git/HEAD` 丢失（Codex 工具残留），未修复；本次部署改用新目录 `music-web`，不影响运行。
 
 ## 2026-11-03：0.1.0
 

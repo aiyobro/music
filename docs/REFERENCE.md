@@ -283,7 +283,7 @@ Web 服务的环境变量：
 |---|---|---|
 | `MUSIC_BRIDGE_HOME` | `/state` | 配置与任务目录 |
 | `MUSIC_BRIDGE_LIBRARY_ROOT` | 无 | 曲库实际目录；设置后自动写入配置 |
-| `MUSIC_BRIDGE_NAS_ROOT` | `/vol1/1000/music` | 曲库逻辑标识，与既有部署保持一致 |
+| `MUSIC_BRIDGE_NAS_ROOT` | `/vol1/1000/music` | 曲库逻辑标识，与既有部署保持一致；**必须是 `/vol{n}/...` 形式**，否则报「NAS 目录必须是具体 /vol{n}/... 路径」 |
 | `MUSIC_BRIDGE_BASE_PATH` | 空 | 子路径前缀，如 `/music` |
 | `MUSIC_BRIDGE_MATCH_POLICY` | `strict` | 匹配策略 |
 | `MUSIC_BRIDGE_EXTRAS` | `1` | 置 `0` 不额外请求封面和歌词 |

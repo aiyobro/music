@@ -44,6 +44,8 @@ services:
     volumes:
       - ${MUSIC_DIR:?请设置 MUSIC_DIR}:/library
       - ${STATE_DIR:?请设置 STATE_DIR}:/state
-      - ${IMPORT_DIR:?请设置 IMPORT_DIR}:/imports:ro
+      # 批处理专用。给默认值，避免只部署 Web 服务时被此项阻塞
+      # （compose 校验全部服务，缺失必填变量会导致 Web 也起不来）。
+      - ${IMPORT_DIR:-/vol1/1000/music-bridge-imports}:/imports:ro
     # 单次批任务，完成后退出；避免失败曲目被无休止地重试。
     restart: "no"
