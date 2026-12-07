@@ -107,6 +107,9 @@ def identity(candidate):
 DEFAULT = {"nas_root": "", "nas_profile": "music", "fnos_command": ["fnos-cli"],
            "fnos_version": "0.5.1", "sources": ["netease", "joox"], "ffprobe": "ffprobe", "match_policy": "strict", "extras": True}
 
+# 命令行等待本机写锁的上限（秒）。Web 后台任务不在此限，改为排队等待。
+LOCK_TIMEOUT = 900
+
 
 class State:
     def __init__(self, home=None):
@@ -150,8 +153,14 @@ class State:
 
 
 @contextlib.contextmanager
-def local_lock(path):
+def local_lock(path, timeout=None):
     # 崩溃后由系统释放文件锁，不靠有过期竞态的 PID 文件。
+    #
+    # 锁是**阻塞等待**的：拿不到锁就排队，直到前一个写入任务结束。
+    # 早先这里用 LOCK_NB 非阻塞获取，抢不到锁直接抛「当前主机已有写入任务」，
+    # 而 Web 层的后台线程又把异常吞掉，导致批量下载时后来者被静默丢弃——
+    # 任务停在「已匹配」状态，曲库里没有文件，页面也不报错。
+    # 串行化写入是设计意图，但排队等待才是它应有的表现。
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+b") as f:
@@ -161,16 +170,28 @@ def local_lock(path):
             f.write(b"0")
             f.flush()
             f.seek(0)
-            try:
-                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-            except OSError:
-                raise BridgeError("当前主机已有写入任务") from None
+            deadline = None if timeout is None else time.monotonic() + timeout
+            while True:
+                try:
+                    # locking() 会移动文件位置，每次重试前都要回到锁区起点。
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise BridgeError("等待写入锁超时，当前主机可能有写入任务未结束") from None
+                    time.sleep(0.2)
         else:
             import fcntl
-            try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                raise BridgeError("当前主机已有写入任务") from None
+            deadline = None if timeout is None else time.monotonic() + timeout
+            while True:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise BridgeError("等待写入锁超时，当前主机可能有写入任务未结束") from None
+                    time.sleep(0.2)
         try:
             yield
         finally:

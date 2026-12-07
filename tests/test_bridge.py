@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 import httpx
 from music_bridge.api import HTTP, QQ, qq_id, manifest
-from music_bridge.core import AuthError, BridgeError, State, digest, dump, inside, match, safe
+from music_bridge.core import AuthError, BridgeError, State, digest, dump, inside, local_lock, match, safe
 from music_bridge.engine import Engine, probe, tag
 from music_bridge.library import Library
 from music_bridge.nas import NAS
@@ -163,6 +163,61 @@ class Tests(unittest.TestCase):
     def run_job(self, job=None):
         with patch("music_bridge.engine.probe", return_value={"extension": "mp3", "codec": "mp3", "duration": 1}), patch("music_bridge.engine.tag"):
             return self.engine.run(job or self.engine.create(self.manifest))
+
+    def test_local_lock_queues_instead_of_failing(self):
+        """本机写锁是排队等待的：后到的持有者要等前一个释放，不能直接报错。
+
+        回归用例：原先用 LOCK_NB 非阻塞获取，抢不到锁就抛「当前主机已有写入任务」，
+        Web 层后台线程又把异常吞掉，批量下载时后来者被静默丢弃。
+        """
+        import threading
+        path = Path(self.tmp.name) / "writer.lock"
+        order = []
+        entered = threading.Event()
+
+        def holder():
+            with local_lock(path):
+                order.append("holder-in")
+                entered.set()
+                time.sleep(0.3)
+                order.append("holder-out")
+
+        def waiter():
+            with local_lock(path):
+                order.append("waiter-in")
+
+        thread = threading.Thread(target=holder)
+        thread.start()
+        self.assertTrue(entered.wait(timeout=5))
+        second = threading.Thread(target=waiter)
+        second.start()
+        thread.join(timeout=10)
+        second.join(timeout=10)
+        # 后到的必须在先到的释放之后才进入。
+        self.assertEqual(order, ["holder-in", "holder-out", "waiter-in"])
+
+    def test_local_lock_timeout_reports_clearly(self):
+        """带超时的等待在拿不到锁时明确报错，不无限等待。"""
+        import threading
+        path = Path(self.tmp.name) / "writer.lock"
+        holding = threading.Event()
+        release = threading.Event()
+
+        def holder():
+            with local_lock(path):
+                holding.set()
+                release.wait(timeout=5)
+
+        thread = threading.Thread(target=holder)
+        thread.start()
+        self.assertTrue(holding.wait(timeout=5))
+        try:
+            with self.assertRaises(BridgeError):
+                with local_lock(path, timeout=0.3):
+                    pass
+        finally:
+            release.set()
+            thread.join(timeout=10)
 
     def test_strict_matching(self):
         t = self.manifest["tracks"][0]

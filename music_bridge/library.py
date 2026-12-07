@@ -5,7 +5,7 @@ import posixpath
 import re
 import uuid
 from pathlib import Path
-from .core import BridgeError, dump, inside, load, local_lock, norm
+from .core import BridgeError, dump, inside, load, local_lock, norm, LOCK_TIMEOUT
 from .engine import Engine
 
 
@@ -73,7 +73,7 @@ class Library(Engine):
         jid = uuid.uuid4().hex
         directory = self.base / jid
         directory.mkdir(parents=True)
-        with local_lock(self.state.home / "writer.lock"):
+        with local_lock(self.state.home / "writer.lock", timeout=LOCK_TIMEOUT):
             self.nas.check()
             lock = self.acquire(jid)
             try:
@@ -112,7 +112,7 @@ class Library(Engine):
         jid = uuid.uuid4().hex
         directory = self.base / jid
         directory.mkdir(parents=True)
-        with local_lock(self.state.home / "writer.lock"):
+        with local_lock(self.state.home / "writer.lock", timeout=LOCK_TIMEOUT):
             self.nas.check()
             lock = self.acquire(jid)
             try:

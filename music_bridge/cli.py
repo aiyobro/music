@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from . import __version__
 from .api import GD, QQ, manifest
-from .core import BridgeError, State, dump, load, remote_path
+from .core import BridgeError, State, dump, load, remote_path, LOCK_TIMEOUT
 from .engine import Engine
 from .library import Library
 from .nas import NAS
@@ -161,7 +161,9 @@ def execute(a, s):
     else:
         job = s.job(a.id)
     return e.run(job, dry_run=a.dry_run, selections=load(a.selection) if a.selection else None,
-                 retry_failed=not getattr(a, "skip_failed", False))
+                 retry_failed=not getattr(a, "skip_failed", False),
+                 # 命令行是交互式等待，等不到锁就明确报错，不要无限挂住。
+                 lock_timeout=LOCK_TIMEOUT)
 
 
 def main(argv=None):
