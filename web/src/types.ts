@@ -43,4 +43,51 @@ export interface Task {
   warnings: string[]
   report?: string
   items?: TaskItem[]
+  created_at?: number
+}
+
+export interface LibraryFormat {
+  codec: string
+  count: number
+}
+
+export interface LibraryQuality {
+  label: string
+  count: number
+}
+
+export interface LibraryRecent {
+  name: string
+  artists: string[]
+  album?: string
+  path?: string
+  added_at?: number
+  size?: number
+  codec?: string
+}
+
+export interface LibraryConsistency {
+  indexed: number
+  on_disk: number
+  missing_files: string[]
+  missing_count: number
+  unindexed_count: number
+}
+
+export interface Library {
+  tracks: number
+  artists: number
+  albums: number
+  playlists: number
+  total_bytes: number
+  total_bytes_human: string
+  total_duration: number
+  total_duration_human: string
+  formats: LibraryFormat[]
+  quality: LibraryQuality[]
+  recent: LibraryRecent[]
+  extras: number
+  snapshots: number
+  staging_files: number
+  consistency: LibraryConsistency
 }

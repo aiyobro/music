@@ -5,7 +5,7 @@
 - 日常使用：`README.md`；完整接口和授权：`docs/REFERENCE.md`；实测边界：`VALIDATION.md`。
 - 部署配置与现场状态：`deploy/`（`env.nas` 是现场 `.env` 的源头，改配置改这里）。
 - `music_bridge/cli.py`：命令入口、进度、正常停止；`engine.py`：迁移检查点与提交。
-- `web.py`：FastAPI 层（搜索、歌单、下载、任务查询）；`web/`：Vue 3 前端，产物打进包内由 StaticFiles 托管。
+- `web.py`：FastAPI 层（搜索、歌单、下载、任务查询、曲库状态）；`library_status.py`：曲库状态汇总（只读扫描）；`web/`：Vue 3 前端，产物打进包内由 StaticFiles 托管。
 - `storage.py`：NAS 本机/容器挂载文件存储；`nas.py`、`session.py`：电脑经飞牛 API 上传与授权回读。
 - `scripts/run.ps1`：电脑手动运行；`Dockerfile`、`compose.yaml`：独立容器批任务。
 - `.music-bridge/` 是忽略的真实任务与凭据目录，不提交、不输出其中凭据或整个配置。

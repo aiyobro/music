@@ -8,6 +8,9 @@ dist/
 *.sqlite*
 .music-bridge/
 
+# 前端构建产物，由 Dockerfile 的 node 阶段生成后拷进包里，不入库。
+music_bridge/static/
+
 # 部署时从 deploy/env.nas 生成的现场配置，不入库。
 # 模板本身（deploy/env.nas）入库，现场副本不入库。
 deploy/.env

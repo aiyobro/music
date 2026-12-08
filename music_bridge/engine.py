@@ -6,10 +6,14 @@ import os
 import posixpath
 import socket
 import subprocess
+import time
 import uuid
 from pathlib import Path
 from .api import GD, HTTP
 from .core import AuthError, BridgeError, digest, dump, identity, inside, load, local_lock, match, norm, safe, retry_permission
+
+# 索引提交快照保留份数。快照用于崩溃恢复，旧提交记录没有恢复价值。
+INDEX_HISTORY_KEEP = 20
 
 
 def probe(path, command="ffprobe"):
@@ -91,12 +95,30 @@ class Engine:
             snapshot = directory / (f"{max(numbers, default=0) + 1:020d}-" + uuid.uuid4().hex + ".json")
             dump(snapshot, value)
             self.nas.put(snapshot, history + "/" + snapshot.name)
+            self.prune_snapshots(history)
         self.nas.put(p, remote, replace=True)
+
+    def prune_snapshots(self, history):
+        """只保留最近 INDEX_HISTORY_KEEP 份快照。
+
+        快照是提交记录，用于崩溃后恢复；每次任务都留一份会无限增长
+        （现场一度攒到 419 份、67MB）。旧的提交记录已无恢复价值。
+        """
+        names = sorted((r["name"] for r in self.nas.entries(history)
+                        if r.get("name", "").endswith(".json")), reverse=True)
+        for stale in names[INDEX_HISTORY_KEEP:]:
+            try:
+                self.nas.remove(inside(history, stale))
+            except (BridgeError, OSError):
+                # 快照删除失败不影响本次提交已落地，下次发布时再清理。
+                break
 
     def create(self, manifest):
         jid = uuid.uuid4().hex
         job = {"id": jid, "manifest": manifest, "items": [{"track": t, "status": "pending"} for t in manifest["tracks"]],
                "nas_root": self.root, "nas_profile": self.state.config["nas_profile"],
+               # 任务列表按创建时间倒序展示，早期没有该字段的任务排在后面。
+               "created_at": time.time(),
                "temporary_directory": str(self.base / jid), "report": str(self.base / jid / "report.json")}
         self.state.save_job(job)
         return job
@@ -282,6 +304,8 @@ class Engine:
         record = {"key": key, "path": rel, "sha256": item["sha256"], "size": local.stat().st_size,
                   "name": c["name"], "artists": c["artist"], "album": c.get("album"),
                   "gd_source": c["source"], "gd_id": str(c["id"]), "media": item["media"], "actual_br": item["actual_br"],
+                  # 入库时间，供曲库状态页展示「最近添加」。
+                  "added_at": time.time(),
                   "origins": [{"platform": track.get("platform"), "id": track.get("source_id"), "url": track.get("url")}]}
         index["tracks"][key] = record
         item.update(status="saved", record=record)
@@ -318,16 +342,61 @@ class Engine:
             except BridgeError:
                 item.setdefault("warnings", []).append(kind + " 附件获取或上传失败")
 
+    def playlist_name(self, job):
+        """歌单文件名：同一批曲目重复下载必须落到同一个文件。
+
+        早期用随机任务 ID 派生，导致每点一次下载就多一个 M3U8——现场一度
+        攒到 46 个，其中 41 个是同一个歌单的单曲版。
+
+        名字必须只依赖任务本身，不能依赖「此刻已保存了几首」：引擎每处理完
+        一首就会提交一次歌单，若按已保存集合派生，一个两首的任务会先写出
+        一首版、再写出两首版，留下两个文件。
+        """
+        manifest = job["manifest"]
+        if manifest.get("kind") in ("playlist", "chart") and manifest.get("id"):
+            # 整单下载的歌单 ID 本身稳定，沿用它以保持既有文件名不变。
+            digest = hashlib.sha256(str(manifest["id"]).encode()).hexdigest()[:10]
+        else:
+            # 选曲任务没有稳定的歌单 ID，按曲目集合派生：同一批曲目
+            # （顺序无关）始终得到同一个文件名。
+            digest = hashlib.sha256("|".join(sorted(self.track_keys(manifest))).encode()).hexdigest()[:10]
+        return safe(manifest["name"]) + " [" + digest + "].m3u8"
+
+    @staticmethod
+    def track_keys(manifest):
+        """清单的曲目指纹列表，已排序去重。
+
+        用曲库去重键本身（core.identity：来源 + 源内 ID 的哈希），这样
+        单曲下载算出的歌单名与既有 M3U8 文件完全一致，不会因为改了命名
+        规则就把现场已有的歌单文件变成孤儿。
+
+        手工 CSV 没有 source_id 时退回「歌名 + 歌手」，只是兜底。
+        """
+        keys = set()
+        for t in manifest.get("tracks", []):
+            source_id = str(t.get("source_id") or "").strip()
+            platform = str(t.get("platform") or "").strip()
+            if source_id and platform:
+                keys.add(identity({"source": platform, "id": source_id}))
+            elif source_id:
+                keys.add(hashlib.sha256(source_id.encode()).hexdigest()[:20])
+            else:
+                artists = ",".join(sorted(str(a) for a in (t.get("artists") or [])))
+                keys.add(hashlib.sha256(((t.get("name") or "") + "|" + artists).encode()).hexdigest()[:20])
+        return sorted(keys)
+
     def commit(self, job, directory, index):
-        name = safe(job["manifest"]["name"]) + " [" + hashlib.sha256(str(job["manifest"].get("id", job["manifest"]["name"])).encode()).hexdigest()[:10] + "].m3u8"
         lines = ["#EXTM3U"]
-        for item in job["items"]:
-            if item["status"] in ("saved", "existing"):
-                r = item["record"]
-                lines.extend(["#EXTINF:-1," + r["name"].replace("\n", " ").replace("\r", " "), "../" + r["path"]])
-        playlist = directory / name
-        playlist.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        self.nas.put(playlist, self.root + "/歌单/" + name, replace=True)
+        saved = [i for i in job["items"] if i["status"] in ("saved", "existing")]
+        for item in saved:
+            r = item["record"]
+            lines.extend(["#EXTINF:-1," + r["name"].replace("\n", " ").replace("\r", " "), "../" + r["path"]])
+        # 一首都没存下来时不写歌单文件，避免曲库里堆空歌单。
+        if saved:
+            name = self.playlist_name(job)
+            playlist = directory / name
+            playlist.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            self.nas.put(playlist, self.root + "/歌单/" + name, replace=True)
         self.publish_json(directory, "index.json", index, self.root + "/.music-bridge/index.json")
         self.publish_json(directory, "manifest.json", job["manifest"], self.root + "/.music-bridge/jobs/" + job["id"] + "/manifest.json")
         self.state.save_job(job)

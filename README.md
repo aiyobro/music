@@ -24,15 +24,18 @@ cp examples/docker.env.example .env
 docker compose up -d --build
 ```
 
-打开 `http://<NAS地址>:8080`，页面三个页签：
+打开 `http://<NAS地址>:8080`，页面四个页签：
 
 | 页签 | 能力 | 依赖 |
 |---|---|---|
 | 搜索歌曲 | 按歌名/歌手搜索，结果可直接下载 | GD 音乐台接口 |
 | 歌单 | 读网易云歌单 ID 或分享链接，勾选后下载；也可填网易云用户 ID 列出其全部歌单 | GD 音乐台接口 |
-| 任务 | 查看下载进度、逐曲状态、失败原因和落盘路径 | 无 |
+| 任务 | 查看下载进度、逐曲状态、失败原因和落盘路径，按创建时间倒序 | 无 |
+| 曲库 | 曲库规模、音频格式与音质分布、最近添加、索引与磁盘一致性核对 | 无 |
 
 页面只使用 GD 音乐台的公开接口，**不需要 `QQMUSIC_API_KEY`**（QQ Key 只在用 CLI 直接抓 QQ 歌单时才需要）。
+
+勾选多首下载时，**多首合并成一个任务**，曲库里也只生成一份歌单文件；同一批曲目重复下载会覆盖同一个 M3U8，不再每点一次就多一个文件。
 
 配置项：
 
@@ -118,6 +121,7 @@ docker compose --profile batch run -d --name music-bridge-resume music-bridge jo
 - 完整报告：`STATE_DIR/jobs/<任务ID>/report.csv`、`report.json`
 - 失败临时文件：同一任务目录，保留以便续跑
 - 原来的电脑模式：以上状态目录是仓库 `.music-bridge`
+- 索引提交快照：`MUSIC_DIR/.music-bridge/index-history/`，只保留最近 20 份
 
 完整 API、首次电脑授权、查重/隔离/恢复及限制见[详细说明](docs/REFERENCE.md)。验证范围见 [VALIDATION.md](VALIDATION.md)。
 

@@ -285,6 +285,126 @@ class WebTests(unittest.TestCase):
         self.assertEqual(item["error"], "模拟写入失败")
         service.close()
 
+    # ---- 批量下载合并为一个任务 ----
+
+    def test_batch_download_creates_single_job(self):
+        """勾选多首必须只建一个任务，而不是每首一个。"""
+        client = self.client()
+        tracks = [{"id": "266839735%d" % n, "name": "晴天%d" % n, "artist": ["周杰伦"],
+                   "album": "叶惠美", "source": "netease"} for n in range(3)]
+        body = client.post("/api/download/tracks", json={"tracks": tracks, "name": "我的批次"}).json()
+        job = self.app.state.service.state.job(body["id"])
+        self.assertEqual(len(job["items"]), 3)
+        self.assertEqual(job["manifest"]["name"], "我的批次")
+        for item, expected in zip(job["items"], ("2668397350", "2668397351", "2668397352")):
+            self.assertEqual(item["status"], "matched")
+            self.assertEqual(item["candidate"]["id"], expected)
+        self.wait_tasks()
+        # 任务列表里只应有一个任务。
+        self.assertEqual(len(client.get("/api/tasks").json()["tasks"]), 1)
+
+    def test_batch_download_saves_every_track(self):
+        client = self.client()
+        tracks = [{"id": "266839735%d" % n, "name": "晴天%d" % n, "artist": ["周杰伦"],
+                   "album": "叶惠美", "source": "netease"} for n in range(3)]
+        body = self.run_download(client, "/api/download/tracks", {"tracks": tracks, "name": "我的批次"})
+        job = self.app.state.service.state.job(body["id"])
+        self.assertEqual([i["status"] for i in job["items"]], ["saved"] * 3)
+        for item in job["items"]:
+            self.assertTrue((self.library / item["record"]["path"]).exists())
+
+    def test_batch_download_rejects_empty_selection(self):
+        client = self.client()
+        response = client.post("/api/download/tracks", json={"tracks": []})
+        self.assertEqual(response.status_code, 400)
+
+    # ---- 曲库状态 ----
+
+    def test_library_status_reports_counts_and_formats(self):
+        client = self.client()
+        self.run_download(client, "/api/download/playlist", {"playlist": "3778678"})
+        body = client.get("/api/library").json()
+        self.assertEqual(body["tracks"], 2)
+        self.assertEqual(body["artists"], 1)
+        self.assertEqual(body["albums"], 2)
+        self.assertGreater(body["total_bytes"], 0)
+        self.assertEqual(body["formats"][0]["codec"], "mp3")
+        self.assertEqual(body["formats"][0]["count"], 2)
+        self.assertEqual(body["consistency"]["missing_count"], 0)
+        self.assertEqual(body["consistency"]["unindexed_count"], 0)
+        # 两首都在「最近添加」里。
+        self.assertEqual(len(body["recent"]), 2)
+
+    def test_library_status_detects_file_removed_from_disk(self):
+        """索引里有、磁盘上没了，状态页要报出来。"""
+        client = self.client()
+        self.run_download(client, "/api/download/playlist", {"playlist": "3778678"})
+        service = self.app.state.service
+        job = service.state.job(service.tasks()[0]["id"])
+        target = self.library / job["items"][0]["record"]["path"]
+        target.unlink()
+        body = client.get("/api/library").json()
+        self.assertEqual(body["consistency"]["missing_count"], 1)
+        self.assertTrue(body["consistency"]["missing_files"])
+
+    # ---- 歌单文件名确定化 ----
+
+    def test_same_tracks_produce_same_playlist_file(self):
+        """同一批曲目重复下载必须覆盖同一个 M3U8，不再新增文件。
+
+        回归：歌单名原先由随机任务 ID 派生，每点一次下载就多一个 M3U8。
+        """
+        client = self.client()
+        track = {"id": "2668397359", "name": "晴天", "artist": ["周杰伦"],
+                 "album": "叶惠美", "source": "netease"}
+        for _ in range(2):
+            self.run_download(client, "/api/download/track", {"track": track, "name": "重复下载"})
+        playlists = list((self.library / "歌单").glob("*.m3u8"))
+        self.assertEqual(len(playlists), 1, "重复下载产生了多个歌单文件：%s" % playlists)
+
+    def test_batch_download_writes_single_playlist_file(self):
+        """多首合并成一个任务后，曲库里必须只有一个 M3U8。
+
+        回归：歌单名原先按「此刻已保存了几首」派生，引擎每处理完一首就提交
+        一次歌单，一个两首的任务会先写一首版、再写两首版，留下两个文件。
+        """
+        client = self.client()
+        tracks = [{"id": "266839735%d" % n, "name": "晴天%d" % n, "artist": ["周杰伦"],
+                   "album": "叶惠美", "source": "netease"} for n in range(2)]
+        self.run_download(client, "/api/download/tracks", {"tracks": tracks, "name": "批次测试"})
+        playlists = list((self.library / "歌单").glob("*.m3u8"))
+        self.assertEqual(len(playlists), 1, "批量下载产生了多个歌单文件：%s" % playlists)
+        # 文件里应含两首。
+        self.assertEqual(len(playlists[0].read_text(encoding="utf-8").strip().splitlines()), 5)
+
+    def test_playlist_file_not_created_when_nothing_saved(self):
+        """一首都没存下来时不应生成空歌单文件。"""
+        client = self.client()
+        with patch("music_bridge.engine.Engine.transfer", side_effect=BridgeError("模拟下载失败")):
+            client.post("/api/download/track", json={"track": {"id": "2668397359", "name": "晴天",
+                                                               "artist": ["周杰伦"], "source": "netease"}})
+            self.wait_tasks()
+        self.assertEqual(list((self.library / "歌单").glob("*.m3u8")), [])
+
+    # ---- 任务列表排序 ----
+
+    def test_tasks_are_sorted_by_creation_time(self):
+        """任务列表按创建时间倒序，早期没有时间戳的任务排在后面。"""
+        client = self.client()
+        service = self.app.state.service
+        first = service.state.job(service.download_track({"id": "2668397359", "name": "晴天",
+                                                           "artist": ["周杰伦"], "source": "netease"}))
+        self.wait_tasks()
+        # 人为把第一个任务的时间戳推后，第二个保持现在。
+        first["created_at"] = 1.0
+        service.state.save_job(first)
+        service.download_track({"id": "2668397358", "name": "稻香", "artist": ["周杰伦"], "source": "netease"})
+        self.wait_tasks()
+        tasks = client.get("/api/tasks").json()["tasks"]
+        self.assertEqual(len(tasks), 2)
+        self.assertEqual(tasks[0]["name"], "稻香")
+        self.assertGreater(tasks[0]["created_at"], tasks[1]["created_at"])
+
 
 if __name__ == "__main__":
     unittest.main()

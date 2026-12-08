@@ -13,6 +13,7 @@ from . import __version__
 from .api import GD
 from .core import BridgeError, State, dump
 from .engine import Engine, summary
+from .library_status import LibraryStatus
 from .storage import storage
 
 
@@ -39,6 +40,13 @@ class DownloadRequest(BaseModel):
     """单曲下载请求。"""
 
     track: Track
+    name: str = ""
+
+
+class DownloadBatchRequest(BaseModel):
+    """批量下载请求：多首合并为一个任务。"""
+
+    tracks: list[Track]
     name: str = ""
 
 
@@ -73,6 +81,10 @@ class Service:
 
     def gd(self):
         return GD(self.state)
+
+    def library_status(self):
+        """曲库状态汇总，供页面展示。"""
+        return LibraryStatus(self.engine()).summary()
 
     # ---- 查询 ----
 
@@ -192,20 +204,59 @@ class Service:
         if not tid or not title:
             raise BridgeError("曲目信息不完整")
         artists = list(data.get("artist") or [])
-        item = {"platform": "gd", "source_id": tid, "name": title,
+        # platform 用曲目真实来源（netease/joox/qq），与曲库去重键一致，
+        # 歌单文件名才能和既有 M3U8 对得上。
+        item = {"platform": data.get("source") or "netease", "source_id": tid, "name": title,
                 "artists": artists or ["未知"], "album": data.get("album") or None,
                 "url": None, "position": 1}
+        candidate = {"id": tid, "name": title, "artist": artists,
+                     "album": data.get("album") or None,
+                     "source": data.get("source") or "netease",
+                     "pic_id": data.get("pic_id") or None,
+                     "lyric_id": data.get("lyric_id") or None}
         manifest_data = {"schema": 1, "id": uuid.uuid4().hex, "platform": "gd", "kind": "tracks",
                          "name": name or title, "tracks": [item], "warnings": []}
         job = self.engine().create(manifest_data)
         saved = job["items"][0]
-        saved["candidate"] = {"id": tid, "name": title, "artist": artists,
-                              "album": data.get("album") or None,
-                              "source": data.get("source") or "netease",
-                              "pic_id": data.get("pic_id") or None,
-                              "lyric_id": data.get("lyric_id") or None}
+        saved["candidate"] = candidate
         saved["status"] = "matched"
         saved["match_reason"] = "用户在页面明确选择该候选"
+        self.state.save_job(job)
+        return self._start(job)
+
+    def download_tracks(self, tracks, name=""):
+        """把用户勾选的多首合并成**一个**任务。
+
+        早期前端逐首提交，勾 5 首就建 5 个任务、5 个单轨 M3U8，任务列表被刷屏。
+        引擎本来就是按任务逐首提交，合并成单个任务不改变下载行为。
+        """
+        items, candidates = [], []
+        for position, track in enumerate(tracks, 1):
+            data = track if isinstance(track, dict) else track.model_dump()
+            tid = str(data.get("id") or "")
+            title = str(data.get("name") or "")
+            if not tid or not title:
+                raise BridgeError("曲目信息不完整")
+            artists = list(data.get("artist") or [])
+            items.append({"platform": data.get("source") or "netease", "source_id": tid,
+                          "name": title, "artists": artists or ["未知"],
+                          "album": data.get("album") or None,
+                          "url": None, "position": position})
+            candidates.append({"id": tid, "name": title, "artist": artists,
+                               "album": data.get("album") or None,
+                               "source": data.get("source") or "netease",
+                               "pic_id": data.get("pic_id") or None,
+                               "lyric_id": data.get("lyric_id") or None})
+        if not items:
+            raise BridgeError("请先选择要下载的歌曲")
+        title = name or (candidates[0]["name"] if len(candidates) == 1 else "选中曲目")
+        manifest_data = {"schema": 1, "id": uuid.uuid4().hex, "platform": "gd", "kind": "tracks",
+                         "name": title, "tracks": items, "warnings": []}
+        job = self.engine().create(manifest_data)
+        for saved, candidate in zip(job["items"], candidates):
+            saved["candidate"] = candidate
+            saved["status"] = "matched"
+            saved["match_reason"] = "用户在页面明确选择该候选"
         self.state.save_job(job)
         return self._start(job)
 
@@ -239,8 +290,11 @@ class Service:
             s = summary(job)
             s["running"] = self._running(job["id"])
             s["name"] = job["manifest"].get("name", "")
+            s["created_at"] = job.get("created_at")
             rows.append(s)
-        rows.sort(key=lambda r: r["id"], reverse=True)
+        # 按创建时间倒序。早期任务没有 created_at，排在有时间的任务之后，
+        # 同一组内仍按 ID 倒序，保持稳定。
+        rows.sort(key=lambda r: (r["created_at"] or 0, r["id"]), reverse=True)
         return rows
 
     def task(self, jid):
@@ -248,6 +302,7 @@ class Service:
         s = summary(job)
         s["running"] = self._running(jid)
         s["name"] = job["manifest"].get("name", "")
+        s["created_at"] = job.get("created_at")
         s["items"] = [{"position": i, "name": it["track"]["name"],
                        "artists": it["track"].get("artists", []), "status": it["status"],
                        "error": it.get("error"), "path": (it.get("record") or {}).get("path")}
@@ -307,6 +362,11 @@ def create_app(home=None):
     def download_track(body: DownloadRequest):
         return {"id": service.download_track(body.track, body.name)}
 
+    @app.post("/api/download/tracks")
+    def download_tracks(body: DownloadBatchRequest):
+        # 勾选多首合成一个任务：任务列表不被刷屏，曲库只生成一份歌单。
+        return {"id": service.download_tracks(body.tracks, body.name)}
+
     @app.post("/api/download/playlist")
     def download_playlist(body: PlaylistRequest):
         return {"id": service.download_playlist(body.playlist)}
@@ -314,6 +374,11 @@ def create_app(home=None):
     @app.get("/api/tasks")
     def tasks():
         return {"tasks": service.tasks()}
+
+    @app.get("/api/library")
+    def library():
+        """曲库状态：规模、格式与音质分布、最近添加、索引一致性。"""
+        return service.library_status()
 
     @app.get("/api/tasks/{jid}")
     def task(jid: str):

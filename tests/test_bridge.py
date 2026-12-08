@@ -438,6 +438,23 @@ class Tests(unittest.TestCase):
         self.nas.files[self.nas.root + "/.music-bridge/index.json"] = b"invalid partial upload"
         self.assertEqual(len(self.engine.index()["tracks"]), 1)
 
+    def test_index_snapshots_are_pruned_to_keep_limit(self):
+        """索引快照只保留最近若干份，不再无限增长。
+
+        回归：早期每次任务提交都留一份完整索引快照，现场一度攒到 419 份、
+        67MB，且旧的提交记录早已没有恢复价值。
+        """
+        from music_bridge.engine import INDEX_HISTORY_KEEP
+        history = self.nas.root + "/.music-bridge/index-history"
+        for i in range(INDEX_HISTORY_KEEP + 8):
+            self.nas.files[history + "/%020d-old.json" % i] = b'{"schema":1,"tracks":{}}'
+        self.run_job()
+        names = [k for k in self.nas.files if k.startswith(history + "/")]
+        self.assertLessEqual(len(names), INDEX_HISTORY_KEEP,
+                             "快照未清理，剩余 %d 份" % len(names))
+        # 保留下来的必须是最新的一份，索引本身仍要可用。
+        self.assertEqual(len(self.engine.index()["tracks"]), 1)
+
     def test_report_failure_does_not_cleanup(self):
         job = self.engine.create(self.manifest)
         self.nas.fail = "report.csv"

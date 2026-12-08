@@ -18,15 +18,54 @@
 | `GET /api/userlist?user_id=` | 网易云用户的全部歌单列表 |
 | `POST /api/download/track` | 下载单曲。请求体 `{"track": {...}}` |
 | `POST /api/download/playlist` | 下载整张歌单。请求体 `{"playlist": "3778678"}` |
-| `GET /api/tasks` | 任务列表与状态计数 |
+| `GET /api/tasks` | 任务列表与状态计数，按创建时间倒序 |
 | `GET /api/tasks/{id}` | 单个任务的逐曲明细 |
+| `POST /api/download/tracks` | 批量下载。请求体 `{"tracks": [...], "name": ""}`，多首合并为一个任务 |
+| `GET /api/library` | 曲库状态：曲目/歌手/专辑/空间/时长/歌单数、格式与音质分布、最近添加、索引与磁盘一致性 |
 
 出错统一返回 HTTP 400 与 `{"error": "..."}`。
+
+`GET /api/library` 返回示例：
+
+```json
+{
+  "tracks": 269,
+  "artists": 160,
+  "albums": 224,
+  "playlists": 49,
+  "total_bytes": 9750747085,
+  "total_bytes_human": "9.1 GB",
+  "total_duration": 69638.62053599999,
+  "total_duration_human": "19 小时 20 分",
+  "formats": [{"codec": "flac", "count": 260}, {"codec": "mp3", "count": 7}, {"codec": "aac", "count": 2}],
+  "quality": [
+    {"label": "无损 FLAC", "count": 258},
+    {"label": "高 320k", "count": 5},
+    {"label": "中 192k", "count": 2},
+    {"label": "低 128k", "count": 4}
+  ],
+  "recent": [{"name": "...", "artists": [...], "album": "...", "path": "...", "added_at": 1796..., "size": 14495694, "codec": "flac"}],
+  "consistency": {
+    "indexed": 269,
+    "on_disk": 269,
+    "missing_files": [],
+    "missing_count": 0,
+    "unindexed_count": 0
+  },
+  "snapshots": 20,
+  "staging_files": 0,
+  "extras": 172
+}
+```
+
+M3U8 歌单文件名由歌单名 + 曲目集合派生：同一批曲目（顺序无关）重复下载会覆盖同一个文件，不会每点一次就多一个文件。整单下载继续沿用歌单 ID 派生，保持既有文件名不变。
 
 ### 页面行为与既有协议的关系
 
 - 页面下载的单曲是**用户在结果中明确选定的那一条**，后端把它固化为候选，任务直接从 `matched` 开始，不重新搜索、不进入待确认。命令行 `migrate` 的严格匹配行为不变。
+- 页面上勾选多首下载时，**多首合并为一个任务**（`POST /api/download/tracks`），任务列表不被刷屏，曲库里只生成一份歌单文件。引擎本身仍逐首提交，只是同名歌单被覆盖。
 - 歌单下载的曲目 ID 就是网易云曲目标识，与 GD 的 `netease` 源同源，因此逐首固化候选，整单不会重复搜索消耗配额。
+- 任务列表按 `created_at` 倒序。早期任务没有该字段，排在有时间戳的任务之后，同一组内按 ID 倒序保持稳定。
 - 下载仍走既有 `Engine`：ffprobe 探测、写标签、SHA-256、暂存、移入曲库、索引快照、M3U8、清理本地临时文件，规则与 CLI 完全一致。
 - 曲库写锁、GD 限速（7 秒 1 次、5 分钟 45 次）由既有 `State` 与 `Engine` 保证；Web 的多任务请求会因此串行排队，这是预期行为。Web 后台任务等待本机写锁时**排队等待**（不设上限）；命令行路径等待上限为 `core.LOCK_TIMEOUT`（900 秒），超时明确报错。
 
@@ -201,7 +240,7 @@ NAS目标/
 
 下载后写标签，再计算 SHA-256。NAS 先暂存、校验、移入曲库、再次校验。远端无可信 hash 时回读音频计算 SHA-256，因此网络流量高于单纯上传。下载默认最大 1 GiB，回读最大 2 GiB，图片最大 10 MiB。
 
-每次索引更新先保存独立、验证过的递增快照，再更新 index.json；新机器优先使用最新快照，不依赖本机 SQLite。若最新快照损坏会停止，避免静默回退丢失新记录。快照保留不自动清理。单曲上传成功但程序中断时，恢复任务会验证远端并继续；上传断点由 fnos-cli 的同身份缓存处理。
+每次索引更新先保存独立、验证过的递增快照，再更新 index.json；新机器优先使用最新快照，不依赖本机 SQLite。若最新快照损坏会停止，避免静默回退丢失新记录。快照只保留最近 20 份（`engine.INDEX_HISTORY_KEEP`），超出自动清理——快照是提交记录，旧提交记录没有恢复价值（现场一度攒到 419 份、67 MB）。单曲上传成功但程序中断时，恢复任务会验证远端并继续；上传断点由 fnos-cli 的同身份缓存处理。
 
 只有 NAS 的音乐、索引、M3U8、原始清单和报告均已验证保存，才删除该任务的本地音频及成功附件。失败任务保留在本机 `jobs/<ID>`；`.part` 是失败下载，可在任务完成后检查并手动清理。任何情况下都不清理你的下载目录或其他路径。
 

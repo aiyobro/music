@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from './api'
-import type { Playlist, PlaylistSummary, Task, Track } from './types'
+import type { Library, Playlist, PlaylistSummary, Task, Track } from './types'
 
-type Tab = 'search' | 'playlist' | 'tasks'
+type Tab = 'search' | 'playlist' | 'tasks' | 'library'
 
 const tab = ref<Tab>('search')
 const error = ref('')
@@ -27,6 +27,12 @@ const userLoading = ref(false)
 const tasks = ref<Task[]>([])
 const activeTask = ref<Task | null>(null)
 let timer: number | undefined
+
+// ---- 曲库状态 ----
+const library = ref<Library | null>(null)
+const libraryLoading = ref(false)
+const libraryError = ref('')
+const showFormatTable = ref(false)
 
 const STATUS_LABEL: Record<string, string> = {
   saved: '已保存',
@@ -140,15 +146,13 @@ async function downloadSelected() {
   if (!playlist.value || !selected.value.size) return
   error.value = ''
   try {
-    // 逐首提交，后端按同一曲库写锁串行处理，避免并发写冲突。
-    for (const track of playlist.value.tracks) {
-      if (!selected.value.has(track.id)) continue
-      await api<{ id: string }>('api/download/track', {
-        method: 'POST',
-        body: JSON.stringify({ track, name: playlist.value.name }),
-      })
-    }
-    flash(`已加入 ${selected.value.size} 首到下载队列`)
+    // 勾选的多首合成一个任务：任务列表不被刷屏，曲库只生成一份歌单。
+    const tracks = playlist.value.tracks.filter((t) => selected.value.has(t.id))
+    const data = await api<{ id: string }>('api/download/tracks', {
+      method: 'POST',
+      body: JSON.stringify({ tracks, name: playlist.value.name }),
+    })
+    flash(`已加入 ${selected.value.size} 首到下载队列：${data.id.slice(0, 8)}`)
     tab.value = 'tasks'
     await refreshTasks()
   } catch (e) {
@@ -193,7 +197,46 @@ async function openTask(id: string) {
   }
 }
 
+async function loadLibrary() {
+  libraryLoading.value = true
+  libraryError.value = ''
+  try {
+    library.value = await api<Library>('api/library')
+  } catch (e) {
+    libraryError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    libraryLoading.value = false
+  }
+}
+
+// 曲库状态只读，进入页面时取一次即可；曲库变动由下载任务反映。
 const selectedCount = computed(() => selected.value.size)
+
+// 格式分布条形图的宽度比例：最大的一项占满，其余按比例。
+const formatBars = computed(() => {
+  const list = library.value?.formats ?? []
+  const max = Math.max(1, ...list.map((f) => f.count))
+  return list.map((f) => ({ ...f, percent: (f.count / max) * 100 }))
+})
+
+// 音质分档：后端已按码率归档，这里只负责画条形。
+const qualityBars = computed(() => {
+  const list = library.value?.quality ?? []
+  const max = Math.max(1, ...list.map((q) => q.count))
+  return list.map((q, i) => ({ ...q, percent: (q.count / max) * 100, step: i }))
+})
+
+function formatTime(seconds?: number) {
+  if (!seconds) return ''
+  const d = new Date(seconds * 1000)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function formatSize(bytes?: number) {
+  if (!bytes) return ''
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
 
 onMounted(async () => {
   try {
@@ -203,6 +246,7 @@ onMounted(async () => {
     configured.value = false
   }
   await refreshTasks()
+  await loadLibrary()
   timer = window.setInterval(refreshTasks, 5000)
 })
 
@@ -224,6 +268,7 @@ onUnmounted(() => {
       <button :class="{ active: tab === 'tasks' }" @click="tab = 'tasks'">
         任务<span v-if="tasks.length"> ({{ tasks.length }})</span>
       </button>
+      <button :class="{ active: tab === 'library' }" @click="tab = 'library'; loadLibrary()">曲库</button>
     </nav>
 
     <p v-if="!configured" class="banner warn">
@@ -336,6 +381,138 @@ onUnmounted(() => {
           </li>
         </ul>
       </div>
+    </section>
+
+    <!-- 曲库 -->
+    <section v-if="tab === 'library'" class="viz-root">
+      <p v-if="libraryError" class="banner error">{{ libraryError }}</p>
+      <p v-if="libraryLoading && !library" class="hint">正在读取曲库状态…</p>
+
+      <template v-if="library">
+        <!-- 关键指标：每个数字都是曲库规模的一个侧面 -->
+        <div class="kpi-row">
+          <div class="kpi">
+            <span class="kpi-label">曲目</span>
+            <span class="kpi-value">{{ library.tracks.toLocaleString() }}</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">歌手</span>
+            <span class="kpi-value">{{ library.artists.toLocaleString() }}</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">专辑</span>
+            <span class="kpi-value">{{ library.albums.toLocaleString() }}</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">占用空间</span>
+            <span class="kpi-value">{{ library.total_bytes_human }}</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">总时长</span>
+            <span class="kpi-value">{{ library.total_duration_human }}</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">歌单</span>
+            <span class="kpi-value">{{ library.playlists.toLocaleString() }}</span>
+          </div>
+        </div>
+
+        <!-- 一致性核对：索引与磁盘对不上时要显眼 -->
+        <div
+          class="banner"
+          :class="library.consistency.missing_count || library.consistency.unindexed_count ? 'warn' : 'ok'"
+        >
+          <template v-if="library.consistency.missing_count || library.consistency.unindexed_count">
+            索引与磁盘不一致：索引 {{ library.consistency.indexed }} 首，磁盘
+            {{ library.consistency.on_disk }} 个文件，缺失
+            {{ library.consistency.missing_count }} 个，未入索引
+            {{ library.consistency.unindexed_count }} 个。
+          </template>
+          <template v-else>
+            索引与磁盘一致：{{ library.consistency.on_disk }} 个音频文件全部登记在册。
+          </template>
+          <span v-if="library.staging_files" class="err">
+            暂存目录残留 {{ library.staging_files }} 个文件，说明有任务中途失败。
+          </span>
+        </div>
+
+        <!-- 音频格式分布：单系列量值比较，用同一色相的长度表达 -->
+        <figure class="chart">
+          <figcaption>
+            <h2>音频格式分布</h2>
+            <p class="sub">按曲库中已登记曲目的实际编码统计，共 {{ library.tracks }} 首。</p>
+          </figcaption>
+          <div v-if="formatBars.length" class="bars">
+            <div v-for="f in formatBars" :key="f.codec" class="bar-row">
+              <span class="bar-label">{{ f.codec.toUpperCase() }}</span>
+              <div class="bar-track">
+                <div class="bar-fill" :style="{ width: f.percent + '%' }"></div>
+              </div>
+              <span class="bar-value">{{ f.count }}</span>
+            </div>
+          </div>
+          <p v-else class="hint">曲库里还没有曲目。</p>
+          <!-- 表格视图：图表的无障碍等价物 -->
+          <details class="table-view">
+            <summary @click="showFormatTable = !showFormatTable">
+              {{ showFormatTable ? '收起数据表' : '查看数据表' }}
+            </summary>
+            <table>
+              <thead>
+                <tr><th>格式</th><th>曲目数</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="f in library.formats" :key="f.codec">
+                  <td>{{ f.codec.toUpperCase() }}</td>
+                  <td>{{ f.count }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </details>
+        </figure>
+
+        <!-- 音质分档：有序档位，用同一色相的深浅表示 -->
+        <figure class="chart">
+          <figcaption>
+            <h2>音质分布</h2>
+            <p class="sub">按上游返回的实际码率归档，缺失码率的曲目不计入。</p>
+          </figcaption>
+          <div v-if="qualityBars.length" class="bars">
+            <div v-for="q in qualityBars" :key="q.label" class="bar-row">
+              <span class="bar-label">{{ q.label }}</span>
+              <div class="bar-track">
+                <div
+                  class="bar-fill"
+                  :class="'q' + q.step"
+                  :style="{ width: q.percent + '%' }"
+                ></div>
+              </div>
+              <span class="bar-value">{{ q.count }}</span>
+            </div>
+          </div>
+          <p v-else class="hint">曲库里还没有可统计码率的曲目。</p>
+        </figure>
+
+        <!-- 最近添加 -->
+        <figure class="chart">
+          <figcaption>
+            <h2>最近添加</h2>
+            <p class="sub">按入库时间倒序，最多显示 12 首。</p>
+          </figcaption>
+          <ul v-if="library.recent.length" class="list">
+            <li v-for="r in library.recent" :key="r.path">
+              <div class="meta">
+                <span class="name">{{ r.name }}</span>
+                <span class="artist">{{ (r.artists || []).join(' / ') }}</span>
+                <span class="album">{{ r.album }}</span>
+                <span class="badge">{{ r.codec }}</span>
+                <span class="path">{{ formatTime(r.added_at) }} · {{ formatSize(r.size) }}</span>
+              </div>
+            </li>
+          </ul>
+          <p v-else class="hint">还没有记录到入库时间（升级前的曲目没有该字段）。</p>
+        </figure>
+      </template>
     </section>
 
     <footer>
