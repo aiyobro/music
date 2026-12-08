@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 import httpx
 from music_bridge.api import HTTP, QQ, qq_id, manifest
-from music_bridge.core import AuthError, BridgeError, State, digest, dump, inside, match, safe
+from music_bridge.core import AuthError, BridgeError, State, digest, dump, inside, local_lock, match, safe
 from music_bridge.engine import Engine, probe, tag
 from music_bridge.library import Library
 from music_bridge.nas import NAS
@@ -164,6 +164,61 @@ class Tests(unittest.TestCase):
         with patch("music_bridge.engine.probe", return_value={"extension": "mp3", "codec": "mp3", "duration": 1}), patch("music_bridge.engine.tag"):
             return self.engine.run(job or self.engine.create(self.manifest))
 
+    def test_local_lock_queues_instead_of_failing(self):
+        """本机写锁是排队等待的：后到的持有者要等前一个释放，不能直接报错。
+
+        回归用例：原先用 LOCK_NB 非阻塞获取，抢不到锁就抛「当前主机已有写入任务」，
+        Web 层后台线程又把异常吞掉，批量下载时后来者被静默丢弃。
+        """
+        import threading
+        path = Path(self.tmp.name) / "writer.lock"
+        order = []
+        entered = threading.Event()
+
+        def holder():
+            with local_lock(path):
+                order.append("holder-in")
+                entered.set()
+                time.sleep(0.3)
+                order.append("holder-out")
+
+        def waiter():
+            with local_lock(path):
+                order.append("waiter-in")
+
+        thread = threading.Thread(target=holder)
+        thread.start()
+        self.assertTrue(entered.wait(timeout=5))
+        second = threading.Thread(target=waiter)
+        second.start()
+        thread.join(timeout=10)
+        second.join(timeout=10)
+        # 后到的必须在先到的释放之后才进入。
+        self.assertEqual(order, ["holder-in", "holder-out", "waiter-in"])
+
+    def test_local_lock_timeout_reports_clearly(self):
+        """带超时的等待在拿不到锁时明确报错，不无限等待。"""
+        import threading
+        path = Path(self.tmp.name) / "writer.lock"
+        holding = threading.Event()
+        release = threading.Event()
+
+        def holder():
+            with local_lock(path):
+                holding.set()
+                release.wait(timeout=5)
+
+        thread = threading.Thread(target=holder)
+        thread.start()
+        self.assertTrue(holding.wait(timeout=5))
+        try:
+            with self.assertRaises(BridgeError):
+                with local_lock(path, timeout=0.3):
+                    pass
+        finally:
+            release.set()
+            thread.join(timeout=10)
+
     def test_strict_matching(self):
         t = self.manifest["tracks"][0]
         c = self.gd.candidate
@@ -178,6 +233,24 @@ class Tests(unittest.TestCase):
         for p in ("../secret", "/etc/passwd", "a/../../b", "a\\b", "x\ny"):
             with self.assertRaises(BridgeError):
                 inside(self.nas.root, p)
+
+    def test_safe_truncates_by_bytes_not_characters(self):
+        """路径分段必须按 UTF-8 字节截断。
+
+        回归：早期按字符截断 90 字，中文一字 3 字节，27 位歌手拼接出的
+        目录名达 256 字节，超过 ext4 的 255 字节文件名上限，mkdir 直接失败。
+        """
+        artists = ["林子祥", "谭咏麟", "叶蒨文", "李克勤", "那英", "林晓峰", "杨千嬅", "李健", "李玟",
+                   "周笔畅", "糖妹", "刘惜君", "马赛克", "Mike 曾比特", "毛不易", "安崎", "魔动闪霸",
+                   "单依纯", "炎明熹", "吴若希", "陈豪", "方力申", "Maria Cordero", "谭俊彦", "林夏薇",
+                   "马德钟", "陈贝儿", "陈自瑶", "声梦学员们"]
+        name = safe("、".join(artists))
+        self.assertLessEqual(len(name.encode("utf-8")), 255)
+        # 截断不能切在多字节字符中间，编码必须仍然有效。
+        self.assertEqual(name.encode("utf-8").decode("utf-8"), name)
+        # 不能为空，也不能丢掉全部内容。
+        self.assertTrue(name)
+        self.assertGreater(len(name), 10)
 
     def test_album_disambiguation(self):
         t = self.manifest["tracks"][0] | {"album": "叶惠美"}

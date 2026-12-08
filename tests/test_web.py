@@ -1,11 +1,12 @@
 """Web 层测试：搜索、歌单读取、下载入队与任务状态。"""
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 from fastapi.testclient import TestClient
-from music_bridge.core import State, dump
+from music_bridge.core import BridgeError, State, dump
 from music_bridge.web import Service, create_app
 
 
@@ -19,6 +20,8 @@ class FakeGD:
         self.calls = []
         self.http = self
         self.downloads = 0
+        # 模拟一次下载的耗时，让并发提交的时间窗口足够宽。
+        self.download_delay = 0
 
     def search(self, keyword, source):
         self.calls.append(("search", keyword, source))
@@ -27,6 +30,8 @@ class FakeGD:
     def stream(self, url, sink, **kwargs):
         # 引擎要求真实音频内容才能通过 ffprobe，这里交由调用方注入探测结果。
         self.downloads += 1
+        if self.download_delay:
+            time.sleep(self.download_delay)
         sink(b"fake audio payload")
 
     def call(self, kind, source, **params):
@@ -163,6 +168,28 @@ class WebTests(unittest.TestCase):
         self.assertFalse(Path(job["items"][0]["local"]).exists())
         self.assertTrue((self.library / "歌单").exists())
 
+    def test_download_track_with_many_artists_lands_in_library(self):
+        """歌手很多的曲目也要能落盘。
+
+        回归：歌手目录名按字符截断，中文一字 3 字节，27 位歌手拼出的目录名
+        达 256 字节，超过 ext4 的 255 字节上限，mkdir 失败，任务停在「已匹配」。
+        """
+        client = self.client()
+        artists = ["林子祥", "谭咏麟", "叶蒨文", "李克勤", "那英", "林晓峰", "杨千嬅", "李健", "李玟",
+                   "周笔畅", "糖妹", "刘惜君", "马赛克", "Mike 曾比特", "毛不易", "安崎", "魔动闪霸",
+                   "单依纯", "炎明熹", "吴若希", "陈豪", "方力申", "Maria Cordero", "谭俊彦", "林夏薇",
+                   "马德钟", "陈贝儿", "陈自瑶", "声梦学员们"]
+        track = {"id": "1959134563", "name": "东方之珠 (Live)", "artist": artists,
+                 "album": "声生不息 第10期", "source": "netease"}
+        body = self.run_download(client, "/api/download/track", {"track": track})
+        job = self.app.state.service.state.job(body["id"])
+        item = job["items"][0]
+        self.assertEqual(item["status"], "saved", "多歌手曲目未保存：%s" % item.get("error"))
+        # 真实落盘，且路径各分段都不超文件名上限。
+        self.assertTrue((self.library / item["record"]["path"]).exists())
+        for part in item["record"]["path"].split("/"):
+            self.assertLessEqual(len(part.encode("utf-8")), 255)
+
     def test_download_playlist_fixes_candidates_for_every_track(self):
         client = self.client()
         body = client.post("/api/download/playlist", json={"playlist": "3778678"}).json()
@@ -212,6 +239,50 @@ class WebTests(unittest.TestCase):
         self.assertEqual(job["items"][0]["candidate"]["artist"], ["周杰伦"])
         for thread in list(service.jobs.values()):
             thread.join(timeout=30)
+        service.close()
+
+    def test_concurrent_downloads_are_queued_not_dropped(self):
+        """并发提交的多个任务必须排队逐个完成，不能被静默丢弃。
+
+        回归用例：写锁原先是非阻塞获取，抢不到锁的后台线程抛错后又被吞掉，
+        任务永远停在「已匹配」，曲库里没有文件。
+        """
+        client = self.client()
+        self.gd.download_delay = 0.05   # 拉长每次下载占用写锁的时间
+        with patch("music_bridge.engine.probe", return_value={"extension": "mp3", "codec": "mp3",
+                                                             "duration": 240.0, "sample_rate": "44100",
+                                                             "bits_per_raw_sample": 16}), \
+             patch("music_bridge.engine.tag"):
+            ids = []
+            # 用不同的曲目 id，每个任务都是一首新歌，才能各自落盘。
+            for number in range(4):
+                track = {"id": "266839735%d" % number, "name": "晴天%d" % number,
+                         "artist": ["周杰伦"], "album": "叶惠美", "source": "netease"}
+                response = client.post("/api/download/track", json={"track": track})
+                self.assertEqual(response.status_code, 200)
+                ids.append(response.json()["id"])
+            self.wait_tasks()
+
+        service = self.app.state.service
+        for jid in ids:
+            job = service.state.job(jid)
+            item = job["items"][0]
+            # 抢不到锁的任务曾停在 matched；现在应真正落到 saved。
+            self.assertEqual(item["status"], "saved", "任务 %s 未完成：%s" % (jid[:8], item.get("error")))
+            self.assertTrue((self.library / item["record"]["path"]).exists())
+
+    def test_thread_failure_is_recorded_in_task(self):
+        """后台线程里的异常必须写进任务状态，页面才能看到失败原因。"""
+        service = Service(self.tmp.name)
+        jid = service.download_track({"id": "2668397359", "name": "晴天", "artist": ["周杰伦"],
+                                      "album": "叶惠美", "source": "netease"})
+        with patch("music_bridge.engine.Engine.run", side_effect=BridgeError("模拟写入失败")):
+            for thread in list(service.jobs.values()):
+                thread.join(timeout=30)
+        job = service.state.job(jid)
+        item = job["items"][0]
+        self.assertEqual(item["status"], "download_failed")
+        self.assertEqual(item["error"], "模拟写入失败")
         service.close()
 
 

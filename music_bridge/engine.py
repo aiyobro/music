@@ -114,13 +114,15 @@ class Engine:
         self.nas.put(owner, lock + "/owner.json")
         return lock
 
-    def run(self, job, dry_run=False, selections=None, retry_failed=True):
+    def run(self, job, dry_run=False, selections=None, retry_failed=True, lock_timeout=None):
         if job["nas_root"] != self.root or job["nas_profile"] != self.state.config["nas_profile"]:
             raise BridgeError("任务 NAS 目标与当前配置不同")
         directory = self.base / job["id"]
         directory.mkdir(parents=True, exist_ok=True)
         self.active_job = job
-        with local_lock(self.state.home / "writer.lock"):
+        # lock_timeout=None 表示无限等待：Web 层的后台任务据此排队。
+        # 命令行传入有限超时，避免长时间无反馈地挂住。
+        with local_lock(self.state.home / "writer.lock", timeout=lock_timeout):
             if dry_run:
                 self.resolve(job, selections)
                 self.state.save_job(job)

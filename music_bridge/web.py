@@ -151,12 +151,35 @@ class Service:
         try:
             engine = self.engine()
             engine.run(engine.state.job(jid))
-        except (BridgeError, OSError, ValueError, KeyError, TypeError):
-            # 任务状态已由引擎持久化，这里只保证线程不外泄异常。
-            pass
+        except (BridgeError, OSError, ValueError, KeyError, TypeError) as e:
+            # 早期实现把异常一律吞掉：任务停在「已匹配」，页面不报错，
+            # 曲库里也没有文件。这里把失败原因写回任务，让前端能看到。
+            self._mark_failed(jid, e)
         finally:
             # 线程结束即释放该线程的 SQLite 连接，避免长期运行累积。
             self.close()
+
+    def _mark_failed(self, jid, exc):
+        """把线程内异常写进任务状态。
+
+        只标注还没落到终态的条目，已完成的条目保持原样。
+        """
+        try:
+            job = self.state.job(jid)
+        except BridgeError:
+            return
+        # 非 BridgeError 可能含外部接口响应细节，只公开自有错误信息。
+        message = str(exc) if isinstance(exc, BridgeError) else "配置、文件或响应格式错误；请检查输入和依赖"
+        changed = False
+        for item in job["items"]:
+            if item["status"] in ("saved", "existing", "not_found", "needs_review",
+                                  "search_failed", "download_failed", "upload_failed", "paused_auth"):
+                continue
+            item["status"] = "download_failed"
+            item["error"] = message
+            changed = True
+        if changed:
+            self.state.save_job(job)
 
     def download_track(self, track, name=""):
         """下载用户明确选定的一首；候选已确定，不再二次搜索与人工确认。
