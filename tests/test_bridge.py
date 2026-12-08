@@ -234,6 +234,24 @@ class Tests(unittest.TestCase):
             with self.assertRaises(BridgeError):
                 inside(self.nas.root, p)
 
+    def test_safe_truncates_by_bytes_not_characters(self):
+        """路径分段必须按 UTF-8 字节截断。
+
+        回归：早期按字符截断 90 字，中文一字 3 字节，27 位歌手拼接出的
+        目录名达 256 字节，超过 ext4 的 255 字节文件名上限，mkdir 直接失败。
+        """
+        artists = ["林子祥", "谭咏麟", "叶蒨文", "李克勤", "那英", "林晓峰", "杨千嬅", "李健", "李玟",
+                   "周笔畅", "糖妹", "刘惜君", "马赛克", "Mike 曾比特", "毛不易", "安崎", "魔动闪霸",
+                   "单依纯", "炎明熹", "吴若希", "陈豪", "方力申", "Maria Cordero", "谭俊彦", "林夏薇",
+                   "马德钟", "陈贝儿", "陈自瑶", "声梦学员们"]
+        name = safe("、".join(artists))
+        self.assertLessEqual(len(name.encode("utf-8")), 255)
+        # 截断不能切在多字节字符中间，编码必须仍然有效。
+        self.assertEqual(name.encode("utf-8").decode("utf-8"), name)
+        # 不能为空，也不能丢掉全部内容。
+        self.assertTrue(name)
+        self.assertGreater(len(name), 10)
+
     def test_album_disambiguation(self):
         t = self.manifest["tracks"][0] | {"album": "叶惠美"}
         c = self.gd.candidate

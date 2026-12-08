@@ -168,6 +168,28 @@ class WebTests(unittest.TestCase):
         self.assertFalse(Path(job["items"][0]["local"]).exists())
         self.assertTrue((self.library / "歌单").exists())
 
+    def test_download_track_with_many_artists_lands_in_library(self):
+        """歌手很多的曲目也要能落盘。
+
+        回归：歌手目录名按字符截断，中文一字 3 字节，27 位歌手拼出的目录名
+        达 256 字节，超过 ext4 的 255 字节上限，mkdir 失败，任务停在「已匹配」。
+        """
+        client = self.client()
+        artists = ["林子祥", "谭咏麟", "叶蒨文", "李克勤", "那英", "林晓峰", "杨千嬅", "李健", "李玟",
+                   "周笔畅", "糖妹", "刘惜君", "马赛克", "Mike 曾比特", "毛不易", "安崎", "魔动闪霸",
+                   "单依纯", "炎明熹", "吴若希", "陈豪", "方力申", "Maria Cordero", "谭俊彦", "林夏薇",
+                   "马德钟", "陈贝儿", "陈自瑶", "声梦学员们"]
+        track = {"id": "1959134563", "name": "东方之珠 (Live)", "artist": artists,
+                 "album": "声生不息 第10期", "source": "netease"}
+        body = self.run_download(client, "/api/download/track", {"track": track})
+        job = self.app.state.service.state.job(body["id"])
+        item = job["items"][0]
+        self.assertEqual(item["status"], "saved", "多歌手曲目未保存：%s" % item.get("error"))
+        # 真实落盘，且路径各分段都不超文件名上限。
+        self.assertTrue((self.library / item["record"]["path"]).exists())
+        for part in item["record"]["path"].split("/"):
+            self.assertLessEqual(len(part.encode("utf-8")), 255)
+
     def test_download_playlist_fixes_candidates_for_every_track(self):
         client = self.client()
         body = client.post("/api/download/playlist", json={"playlist": "3778678"}).json()

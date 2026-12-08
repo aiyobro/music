@@ -63,8 +63,18 @@ def norm(value):
     return re.sub(r"\s+", "", value.casefold())
 
 
+# 单个路径分段的字节上限。ext4 的文件名上限是 255 字节，中文一字 3 字节，
+# 早期按字符截断（90 字）会让多歌手拼接出的目录名达到 256 字节而 mkdir 失败。
+SEGMENT_BYTES = 200
+
+
 def safe(value):
-    value = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(value)).strip(" .")[:90]
+    value = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(value)).strip(" .")
+    # 按 UTF-8 字节截断，不能切在多字节字符中间。
+    encoded = value.encode("utf-8")
+    if len(encoded) > SEGMENT_BYTES:
+        encoded = encoded[:SEGMENT_BYTES]
+        value = encoded.decode("utf-8", "ignore").strip(" .")
     if re.fullmatch(r"(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", value):
         value = "_" + value
     return value or "未知"
