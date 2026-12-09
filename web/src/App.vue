@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from './api'
 import type { Library, Playlist, PlaylistSummary, Task, Track } from './types'
 
@@ -46,6 +46,16 @@ const STATUS_LABEL: Record<string, string> = {
   paused_auth: '授权暂停',
   pending: '等待中',
 }
+
+// 任务页过滤：状态维度
+type TaskFilter = 'all' | 'running' | 'done' | 'todo' | 'failed'
+const TASK_FILTERS: { key: TaskFilter; label: string }[] = [
+  { key: 'all', label: '全部' },
+  { key: 'running', label: '进行中' },
+  { key: 'todo', label: '未完成' },
+  { key: 'done', label: '已完成' },
+  { key: 'failed', label: '失败' },
+]
 
 const configured = ref(true)
 
@@ -189,6 +199,13 @@ async function refreshTasks() {
   }
 }
 
+// 自动刷新后，若当前页码因过滤/总数变化而越界，回到最后一页。
+watch([() => filteredTasks.value.length, () => totalTaskPages.value], () => {
+  if (taskPage.value > totalTaskPages.value) {
+    taskPage.value = Math.max(1, totalTaskPages.value)
+  }
+})
+
 async function openTask(id: string) {
   try {
     activeTask.value = await api<Task>('api/tasks/' + id)
@@ -210,6 +227,39 @@ async function loadLibrary() {
 }
 
 // 曲库状态只读，进入页面时取一次即可；曲库变动由下载任务反映。
+const taskFilter = ref<TaskFilter>('all')
+const taskPage = ref(1)
+const PAGE_SIZE = 20
+
+function isTerminal(status: string) {
+  return status === 'saved' || status === 'existing' || status === 'not_found' ||
+         status === 'search_failed' || status === 'download_failed' || status === 'upload_failed'
+}
+
+function taskFailed(task: Task) {
+  return Object.keys(task.states).some(s => s === 'download_failed' || s === 'upload_failed' || s === 'search_failed')
+}
+
+const filteredTasks = computed(() => {
+  return tasks.value.filter((t) => {
+    switch (taskFilter.value) {
+      case 'running': return t.running
+      case 'done': return !t.running && Object.keys(t.states).every(s => isTerminal(s))
+      case 'todo': return !t.running && !Object.keys(t.states).every(s => isTerminal(s))
+      case 'failed': return taskFailed(t)
+      case 'all':
+      default: return true
+    }
+  })
+})
+
+const pagedTasks = computed(() => {
+  const start = (taskPage.value - 1) * PAGE_SIZE
+  return filteredTasks.value.slice(start, start + PAGE_SIZE)
+})
+
+const totalTaskPages = computed(() => Math.max(1, Math.ceil(filteredTasks.value.length / PAGE_SIZE)))
+
 const selectedCount = computed(() => selected.value.size)
 
 // 格式分布条形图的宽度比例：最大的一项占满，其余按比例。
@@ -350,8 +400,22 @@ onUnmounted(() => {
 
     <!-- 任务 -->
     <section v-if="tab === 'tasks'">
-      <ul v-if="tasks.length" class="list">
-        <li v-for="t in tasks" :key="t.id" @click="openTask(t.id)">
+      <div class="row actions">
+        <button
+          v-for="f in TASK_FILTERS"
+          :key="f.key"
+          :class="{ active: taskFilter === f.key }"
+          @click="taskFilter = f.key; taskPage = 1"
+        >
+          {{ f.label }}
+          <span v-if="f.key === 'all' && tasks.length" class="badge">{{ tasks.length }}</span>
+        </button>
+      </div>
+
+      <p v-if="!tasks.length" class="hint">还没有下载任务。</p>
+      <p v-else-if="!filteredTasks.length" class="hint">当前筛选下没有任务。</p>
+      <ul v-else class="list">
+        <li v-for="t in pagedTasks" :key="t.id" @click="openTask(t.id)">
           <div class="meta">
             <span class="name">{{ t.name || t.id.slice(0, 8) }}</span>
             <span class="artist">{{ t.total }} 首</span>
@@ -362,7 +426,12 @@ onUnmounted(() => {
           </div>
         </li>
       </ul>
-      <p v-else class="hint">还没有下载任务。</p>
+
+      <nav v-if="totalTaskPages > 1" class="pagination">
+        <button :disabled="taskPage <= 1" @click="taskPage--">上一页</button>
+        <span class="page-info">{{ taskPage }} / {{ totalTaskPages }}</span>
+        <button :disabled="taskPage >= totalTaskPages" @click="taskPage++">下一页</button>
+      </nav>
 
       <div v-if="activeTask" class="playlist">
         <div class="playlist-head">

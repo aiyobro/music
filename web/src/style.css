@@ -281,3 +281,31 @@ footer {
 }
 
 footer a { color: var(--muted); }
+
+/* 任务过滤与分页 */
+.row.actions button { position: relative; }
+.row.actions button.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.row.actions button .badge {
+  margin-left: 6px;
+  font-size: 10px;
+  padding: 0 5px;
+  line-height: 14px;
+}
+
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.page-info {
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
